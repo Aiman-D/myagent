@@ -1,0 +1,31 @@
+.DS_Store
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+
+# Local runtime state and personal data
+memory.db
+*.db
+*.sqlite
+*.sqlite3
+*.log
+*.err
+*.lock
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Local editor/tooling
+.vscode/
+.idea/
