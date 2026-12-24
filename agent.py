@@ -52,17 +52,59 @@ def add_to_history(user_msg: str, assistant_msg: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Working out what a message is about
+# ---------------------------------------------------------------------------
+
+FOOD_WORDS = ["ate", "had", "eaten", "drank", "breakfast", "lunch", "dinner", "snack", "snacks", "meal", "meals", "food"]
+FITNESS_WORDS = ["workout", "workouts", "gym", "ran", "run", "running", "walked", "walk", "walking", "steps",
+                 "exercise", "exercised", "hiit", "yoga"]
+MOOD_WORDS = ["i feel", "i'm feeling", "feeling", "my mood"]
+SEARCH_WORDS = ["search", "look up", "google", "find", "what is", "who is", "news", "latest", "current"]
+
+# "had a long run" and "had a meeting" aren't meals, but "had eggs before class" is
+_HAD_SOMETHING_ELSE = re.compile(
+    r"\bhad\s+(?:(?!(?:before|after|at|in|on|for|from|during|with|and|then|post|pre)\b)[\w-]+\s+){0,3}"
+    r"(?:workout|run|walk|yoga|exercise|meeting|call|class|exam|test|interview|question|doubt|idea|problem|issue|"
+    r"chat|dream|fight|headache|fever|(?:good|great|nice|bad|long|rough|tough|busy)\s+(?:day|night|time))\b"
+)
+_ASKING = re.compile(
+    r"(?:what|what's|whats|when|where|who|who's|why|how|how's|which|show|list|tell|give|find|search|look|google|"
+    r"explain|translate|summari[sz]e|suggest|recommend|create|make|write)\b"
+    r"|(?:do|does|did|is|are|am|was|have|has|can|could|should|will|would)\s+(?:i|we|you|it|my|there|this|that)\b"
+)
+_ASKED_TO_LOG = re.compile(r"\b(?:log|record|track|note down)\b")
+
+
+def first_match(text, words):
+    """Return where the first of *words* appears in *text*, or ``None``.
+
+    Only whole words count: "ate" is found in "I ate rice" but not in "latest".
+    *text* must already be lower case.
+    """
+    found = re.search(r"\b(?:" + "|".join(re.escape(w) for w in words) + r")\b", text)
+    return found.start() if found else None
+
+
+def is_asking(text):
+    """Return True for questions and requests ("what should I have for dinner?"),
+    which must not be saved as food or workouts. "Can you log that I had rice" is a log."""
+    if _ASKED_TO_LOG.search(text) and not text.startswith(("what", "show", "how", "when")):
+        return False
+    return text.rstrip().endswith("?") or bool(_ASKING.match(text.lstrip()))
+
+
+# ---------------------------------------------------------------------------
 # Memory context helpers
 # ---------------------------------------------------------------------------
 
 CATEGORY_KEYWORDS = {
-    "calories": ["ate", "had", "eaten", "breakfast", "lunch", "dinner", "snack", "meal", "food", "calorie", "kcal"],
-    "fitness":  ["workout", "gym", "ran", "walked", "run", "walk", "steps", "exercise", "hiit", "yoga"],
+    "calories": FOOD_WORDS + ["eat", "calorie", "calories", "kcal"],
+    "fitness":  FITNESS_WORDS,
     "mood":     ["mood", "feel", "feeling", "how was i", "how am i"],
-    "sleep":    ["sleep", "slept", "woke", "bedtime"],
+    "sleep":    ["sleep", "sleeping", "slept", "woke", "bedtime"],
     "water":    ["water", "hydration", "glasses"],
-    "weight":   ["weight", "weigh"],
-    "reminders": ["reminder", "remind", "what do i need", "pending"],
+    "weight":   ["weight", "weigh", "weighed"],
+    "reminders": ["reminder", "reminders", "remind", "what do i need", "pending"],
 }
 
 
@@ -105,7 +147,7 @@ def build_memory_context(query, today):
     # Determine which categories are relevant to this query
     matched_categories = [
         cat for cat, keywords in CATEGORY_KEYWORDS.items()
-        if any(kw in lower for kw in keywords)
+        if first_match(lower, keywords) is not None
     ]
 
     if not matched_categories:
@@ -358,8 +400,8 @@ def log_entry(entry, estimated_calories=None):
     ts = datetime.datetime.now().isoformat()
     category = "general"
     if "calorie" in entry.lower() or "kcal" in entry.lower() or estimated_calories: category = "calories"
-    elif any(w in entry.lower() for w in ["workout","gym","run","walk","steps"]): category = "fitness"
-    elif any(w in entry.lower() for w in ["mood","feel","feeling"]): category = "mood"
+    elif first_match(entry.lower(), FITNESS_WORDS) is not None: category = "fitness"
+    elif first_match(entry.lower(), ["mood", "feel", "feeling"]) is not None: category = "mood"
     full_entry = f"{entry} (~{estimated_calories} kcal)" if estimated_calories else entry
     c.execute("INSERT INTO logs (ts, category, entry) VALUES (?,?,?)", (ts, category, full_entry))
     c.commit(); c.close()
@@ -656,6 +698,14 @@ def run_agent(user_input):
         # Build memory context for this query (used in general chat branch)
         memory_context = build_memory_context(user_input, today)
 
+        # Only statements are logged. If food and fitness both come up, the first word
+        # decides: "ran before lunch" is a workout, "ate lunch after the gym" is a meal.
+        food = fitness = mood = None
+        if not is_asking(lower):
+            food = first_match(_HAD_SOMETHING_ELSE.sub(lambda m: m[0].replace("had", "---", 1), lower), FOOD_WORDS)
+            fitness = first_match(lower, FITNESS_WORDS)
+            mood = first_match(lower, MOOD_WORDS)
+
         # SHOW reminders — must come BEFORE set reminder check
         if any(p in lower for p in ["show my reminders","list reminders","my reminders","what are my reminders","pending reminders","show reminders"]):
             return get_reminders()
@@ -665,7 +715,7 @@ def run_agent(user_input):
             return set_reminder(user_input)
 
         # Food logging
-        elif any(w in lower for w in ["ate","had","eaten","drank","breakfast","lunch","dinner","snack","meal","food"]):
+        elif food is not None and (fitness is None or food < fitness):
             calories = estimate_calories(user_input)
             logged = log_entry(user_input, calories)
             if calories:
@@ -674,12 +724,12 @@ def run_agent(user_input):
                 return f"Logged: {logged}"
 
         # Fitness logging
-        elif any(w in lower for w in ["workout","gym","ran","walked","run","walk","steps","exercise","hiit","yoga"]):
+        elif fitness is not None:
             logged = log_entry(user_input)
             return f"Fitness logged: {logged}"
 
         # Mood logging
-        elif any(p in lower for p in ["i feel","i'm feeling","feeling","my mood"]):
+        elif mood is not None:
             logged = log_entry(user_input)
             return f"Mood logged: {logged}"
 
@@ -695,7 +745,7 @@ def run_agent(user_input):
             return summarise_day()
 
         # Web search
-        elif any(w in lower for w in ["search","look up","google","find","what is","who is","news","latest","current"]):
+        elif first_match(lower, SEARCH_WORDS) is not None:
             result = web_search(user_input)
             prompt = f"The user asked: {user_input}\n\nSearch results:\n{result}\n\nGive a concise helpful summary."
             return llm.invoke(prompt)

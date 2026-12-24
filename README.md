@@ -74,6 +74,15 @@ python api.py
 
 The API will be available at `http://localhost:5001` (port 5000 is often used by AirPlay on macOS)
 
+## Tests
+
+```bash
+pip install pytest
+pytest
+```
+
+They check where messages end up (food, workouts, web search or chat) and don't need Ollama or internet.
+
 ## API Endpoints
 
 ### Health Check
