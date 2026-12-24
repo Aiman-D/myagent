@@ -12,6 +12,7 @@ llm = OllamaLLM(model=MODEL, temperature=0.3)
 logger = logging.getLogger(__name__)
 
 DB = os.path.expanduser("~/myagent/memory.db")
+os.makedirs(os.path.dirname(DB), exist_ok=True)  # the project may be cloned somewhere else
 
 
 def format_llm_error(exc: Exception) -> str:
